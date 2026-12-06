@@ -49,14 +49,14 @@
     <div id="toastMsg" class="toast"></div>
   </div>
   <script>
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     const outputText = document.getElementById("outputText"), interimText = document.getElementById("interimText");
     const statusBadge = document.getElementById("statusBadge"), modeBadge = document.getElementById("modeBadge");
     const bufferBox = document.getElementById("bufferBox"), bufferWordsEl = document.getElementById("bufferWords");
     const toastMsg = document.getElementById("toastMsg"), toggleBtn = document.getElementById("toggleBtn");
-    let recognition = null, shouldListen = false, isRecognizing = false, isWordByWordMode = false, wordBuffer = [], restartTimer = null;
+    let shouldListen = false, isListeningLoop = false, isWordByWordMode = false, wordBuffer = [], loopTimer = null, webRec = null;
     const showToast = (msg) => { toastMsg.textContent = msg; };
-    const setStoppedUI = (msg) => { isRecognizing = false; statusBadge.textContent = "Đã dừng"; statusBadge.className = "badge stopped"; toggleBtn.textContent = "Bắt đầu đọc"; if (msg) showToast(msg); };
+    const setStoppedUI = (msg) => { statusBadge.textContent = "Đã dừng"; statusBadge.className = "badge stopped"; toggleBtn.textContent = "Bắt đầu đọc"; if (msg) showToast(msg); };
+    const setActiveUI = (msg) => { statusBadge.textContent = "Đang nghe..."; statusBadge.className = "badge"; toggleBtn.textContent = "Dừng đọc"; if (msg) showToast(msg); };
     const appendToMain = (t) => { const c = t.trim(); if (!c) return; outputText.value = outputText.value ? `${outputText.value} ${c}` : c; outputText.scrollTop = outputText.scrollHeight; };
     const renderBuffer = () => { bufferWordsEl.textContent = wordBuffer.length ? wordBuffer.join(" ") : "(Chưa có từ nào)"; };
     const updateModeUI = () => { modeBadge.style.display = isWordByWordMode ? "inline-block" : "none"; modeBadge.className = "badge word-mode"; modeBadge.textContent = "Đang đọc từng chữ"; bufferBox.classList.toggle("active", isWordByWordMode); if (isWordByWordMode) renderBuffer(); };
@@ -81,43 +81,91 @@
       }
       appendToMain(clean);
     }
-    function createRecognition() {
-      if (!SpeechRecognition) { setStoppedUI("Không hỗ trợ SpeechRecognition."); return null; }
-      const rec = new SpeechRecognition(); rec.lang = "vi-VN"; rec.continuous = true; rec.interimResults = true;
-      rec.onstart = () => { isRecognizing = true; statusBadge.textContent = "Đang nghe..."; statusBadge.className = "badge"; toggleBtn.textContent = "Dừng đọc"; showToast("Micro đang hoạt động."); };
-      rec.onresult = (ev) => {
-        let interim = "";
-        for (let i = ev.resultIndex; i < ev.results.length; i++) {
-          const tr = ev.results[i][0].transcript;
-          if (ev.results[i].isFinal) { interimText.textContent = ""; handleFinalTranscript(tr); } else interim += tr;
-        }
-        interimText.textContent = interim;
-      };
-      rec.onerror = (e) => { if (e.error === "no-speech") return; if (e.error === "not-allowed" || e.error === "service-not-allowed") { shouldListen = false; setStoppedUI("Bị từ chối quyền Micro. Hãy cấp quyền trong Cài đặt."); return; } showToast("Lỗi nhận diện: " + e.error); };
-      rec.onend = () => { isRecognizing = false; interimText.textContent = ""; if (shouldListen) { clearTimeout(restartTimer); restartTimer = setTimeout(() => { if (shouldListen && !isRecognizing) try { rec.start(); } catch {} }, 250); } else setStoppedUI(); };
-      return rec;
+    function getCapSpeechPlugin() {
+      return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SpeechRecognition ? window.Capacitor.Plugins.SpeechRecognition : null;
     }
-    function startListening() {
-      if (!SpeechRecognition) { setStoppedUI("WebView không hỗ trợ SpeechRecognition."); return; }
-      if (!recognition) recognition = createRecognition();
-      shouldListen = true;
-      if (isRecognizing) return;
-      try { recognition.start(); } catch (err) {
-        const msg = (err && err.message) ? err.message : "";
-        if (msg.includes("already started")) {
-          isRecognizing = true;
-          shouldListen = true;
-          statusBadge.textContent = "Đang nghe...";
-          statusBadge.className = "badge";
-          toggleBtn.textContent = "Dừng đọc";
-          showToast("Micro đang nghe.");
-        } else {
-          setStoppedUI("Không thể bắt đầu nghe: " + (msg || "lỗi khởi tạo"));
+    async function nativeListenOnce(plugin) {
+      let lastPartial = "";
+      const partialSub = plugin.addListener ? await plugin.addListener("partialResults", (data) => {
+        if (data && Array.isArray(data.matches) && data.matches.length) {
+          lastPartial = data.matches[0];
+          interimText.textContent = lastPartial;
         }
+      }) : null;
+      try {
+        const res = await plugin.start({ language: "vi-VN", maxResults: 3, prompt: "Đang nghe...", partialResults: true, popup: false });
+        interimText.textContent = "";
+        const best = (res && Array.isArray(res.matches) && res.matches[0]) ? res.matches[0] : lastPartial;
+        if (best) handleFinalTranscript(best);
+      } catch (err) {
+        interimText.textContent = "";
+        const m = err && err.message ? err.message : "";
+        if (!m.toLowerCase().includes("no match") && !m.toLowerCase().includes("speech timeout")) {
+          showToast("Nhận diện: " + (m || "thử nói lại"));
+        }
+      } finally {
+        if (partialSub && partialSub.remove) { try { await partialSub.remove(); } catch {} }
       }
     }
-    function stopListening() { shouldListen = false; clearTimeout(restartTimer); if (recognition && isRecognizing) try { recognition.stop(); } catch {} setStoppedUI("Đã dừng đọc"); }
-    toggleBtn.addEventListener("click", () => (shouldListen || isRecognizing) ? stopListening() : startListening());
+    async function runNativeLoop(plugin) {
+      if (isListeningLoop) return;
+      isListeningLoop = true;
+      setActiveUI("Đang nghe (Native Android)...");
+      while (shouldListen) {
+        await nativeListenOnce(plugin);
+        if (!shouldListen) break;
+        await new Promise((r) => { loopTimer = setTimeout(r, 150); });
+      }
+      isListeningLoop = false;
+      setStoppedUI("Đã dừng đọc");
+    }
+    function startWebSpeech() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) { setStoppedUI("Thiết bị không hỗ trợ SpeechRecognition."); return; }
+      if (!webRec) {
+        webRec = new SR(); webRec.lang = "vi-VN"; webRec.continuous = true; webRec.interimResults = true;
+        webRec.onstart = () => setActiveUI("Đang nghe...");
+        webRec.onresult = (ev) => {
+          let interim = "";
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const tr = ev.results[i][0].transcript;
+            if (ev.results[i].isFinal) { interimText.textContent = ""; handleFinalTranscript(tr); } else interim += tr;
+          }
+          interimText.textContent = interim;
+        };
+        webRec.onerror = (e) => { if (e.error !== "no-speech") showToast("Lỗi: " + e.error); };
+        webRec.onend = () => { interimText.textContent = ""; if (shouldListen) setTimeout(() => { try { webRec.start(); } catch {} }, 200); else setStoppedUI(); };
+      }
+      shouldListen = true;
+      try { webRec.start(); } catch (err) { setStoppedUI("Không mở được micro: " + (err.message || "lỗi")); }
+    }
+    async function startListening() {
+      shouldListen = true;
+      const capPlugin = getCapSpeechPlugin();
+      if (capPlugin) {
+        try {
+          const perm = await capPlugin.checkPermissions();
+          if (perm.speechRecognition !== "granted") {
+            const req = await capPlugin.requestPermissions();
+            if (req.speechRecognition !== "granted") { shouldListen = false; setStoppedUI("Chưa cấp quyền nhận diện giọng nói."); return; }
+          }
+          runNativeLoop(capPlugin);
+          return;
+        } catch (err) {
+          showToast("Chuyển sang chế độ dự phòng...");
+        }
+      }
+      startWebSpeech();
+    }
+    async function stopListening() {
+      shouldListen = false;
+      clearTimeout(loopTimer);
+      const capPlugin = getCapSpeechPlugin();
+      if (capPlugin && capPlugin.stop) { try { await capPlugin.stop(); } catch {} }
+      if (webRec) { try { webRec.stop(); } catch {} }
+      setStoppedUI("Đã dừng đọc");
+    }
+    toggleBtn.addEventListener("click", () => shouldListen ? stopListening() : startListening());
     document.getElementById("copyBtn").addEventListener("click", copyAllText);
     document.getElementById("delWordBtn").addEventListener("click", deleteLastWord);
     document.getElementById("clearBtn").addEventListener("click", clearAllText);
