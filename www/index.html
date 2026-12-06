@@ -102,7 +102,19 @@
       if (!recognition) recognition = createRecognition();
       shouldListen = true;
       if (isRecognizing) return;
-      try { recognition.start(); } catch (err) { setStoppedUI("Không thể bắt đầu nghe: " + (err && err.message ? err.message : "lỗi khởi tạo")); }
+      try { recognition.start(); } catch (err) {
+        const msg = (err && err.message) ? err.message : "";
+        if (msg.includes("already started")) {
+          isRecognizing = true;
+          shouldListen = true;
+          statusBadge.textContent = "Đang nghe...";
+          statusBadge.className = "badge";
+          toggleBtn.textContent = "Dừng đọc";
+          showToast("Micro đang nghe.");
+        } else {
+          setStoppedUI("Không thể bắt đầu nghe: " + (msg || "lỗi khởi tạo"));
+        }
+      }
     }
     function stopListening() { shouldListen = false; clearTimeout(restartTimer); if (recognition && isRecognizing) try { recognition.stop(); } catch {} setStoppedUI("Đã dừng đọc"); }
     toggleBtn.addEventListener("click", () => (shouldListen || isRecognizing) ? stopListening() : startListening());
