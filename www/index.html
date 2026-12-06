@@ -84,27 +84,50 @@
     function getCapSpeechPlugin() {
       return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SpeechRecognition ? window.Capacitor.Plugins.SpeechRecognition : null;
     }
+    function extractBestText(payload) {
+      if (!payload) return "";
+      if (Array.isArray(payload.matches) && payload.matches.length) return String(payload.matches[0] || "").trim();
+      if (payload.value && Array.isArray(payload.value.matches) && payload.value.matches.length) return String(payload.value.matches[0] || "").trim();
+      return "";
+    }
     async function nativeListenOnce(plugin) {
-      let lastPartial = "";
-      const partialSub = plugin.addListener ? await plugin.addListener("partialResults", (data) => {
-        if (data && Array.isArray(data.matches) && data.matches.length) {
-          lastPartial = data.matches[0];
-          interimText.textContent = lastPartial;
-        }
-      }) : null;
+      let lastText = "";
+      const subs = [];
+      if (plugin.addListener) {
+        try {
+          subs.push(await plugin.addListener("partialResults", (data) => {
+            const t = extractBestText(data);
+            if (t) { lastText = t; interimText.textContent = t; }
+          }));
+        } catch {}
+        try {
+          subs.push(await plugin.addListener("results", (data) => {
+            const t = extractBestText(data);
+            if (t) { lastText = t; interimText.textContent = ""; handleFinalTranscript(t); }
+          }));
+        } catch {}
+      }
       try {
-        const res = await plugin.start({ language: "vi-VN", maxResults: 3, prompt: "Đang nghe...", partialResults: true, popup: false });
+        const res = await plugin.start({ language: "vi-VN", maxResults: 3, prompt: "Đọc chữ...", partialResults: true, popup: false });
+        const finalText = extractBestText(res) || lastText;
         interimText.textContent = "";
-        const best = (res && Array.isArray(res.matches) && res.matches[0]) ? res.matches[0] : lastPartial;
-        if (best) handleFinalTranscript(best);
+        if (finalText) {
+          handleFinalTranscript(finalText);
+        } else {
+          showToast("Đã nghe xong nhưng không nhận ra chữ, hãy thử đọc rõ hơn.");
+        }
       } catch (err) {
         interimText.textContent = "";
         const m = err && err.message ? err.message : "";
-        if (!m.toLowerCase().includes("no match") && !m.toLowerCase().includes("speech timeout")) {
-          showToast("Nhận diện: " + (m || "thử nói lại"));
+        if (lastText) {
+          handleFinalTranscript(lastText);
+        } else if (!m.toLowerCase().includes("no match") && !m.toLowerCase().includes("speech timeout")) {
+          showToast("Lỗi native: " + (m || "không nghe được"));
         }
       } finally {
-        if (partialSub && partialSub.remove) { try { await partialSub.remove(); } catch {} }
+        for (const s of subs) {
+          if (s && s.remove) { try { await s.remove(); } catch {} }
+        }
       }
     }
     async function runNativeLoop(plugin) {
@@ -114,30 +137,10 @@
       while (shouldListen) {
         await nativeListenOnce(plugin);
         if (!shouldListen) break;
-        await new Promise((r) => { loopTimer = setTimeout(r, 150); });
+        await new Promise((r) => { loopTimer = setTimeout(r, 300); });
       }
       isListeningLoop = false;
       setStoppedUI("Đã dừng đọc");
-    }
-    function startWebSpeech() {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) { setStoppedUI("Thiết bị không hỗ trợ SpeechRecognition."); return; }
-      if (!webRec) {
-        webRec = new SR(); webRec.lang = "vi-VN"; webRec.continuous = true; webRec.interimResults = true;
-        webRec.onstart = () => setActiveUI("Đang nghe...");
-        webRec.onresult = (ev) => {
-          let interim = "";
-          for (let i = ev.resultIndex; i < ev.results.length; i++) {
-            const tr = ev.results[i][0].transcript;
-            if (ev.results[i].isFinal) { interimText.textContent = ""; handleFinalTranscript(tr); } else interim += tr;
-          }
-          interimText.textContent = interim;
-        };
-        webRec.onerror = (e) => { if (e.error !== "no-speech") showToast("Lỗi: " + e.error); };
-        webRec.onend = () => { interimText.textContent = ""; if (shouldListen) setTimeout(() => { try { webRec.start(); } catch {} }, 200); else setStoppedUI(); };
-      }
-      shouldListen = true;
-      try { webRec.start(); } catch (err) { setStoppedUI("Không mở được micro: " + (err.message || "lỗi")); }
     }
     async function startListening() {
       shouldListen = true;
