@@ -108,7 +108,7 @@
         } catch {}
       }
       try {
-        const res = await plugin.start({ language: "vi-VN", maxResults: 3, prompt: "Đọc chữ...", partialResults: true, popup: false });
+        const res = await plugin.start({ language: "vi-VN", maxResults: 3, prompt: "Đọc chữ...", partialResults: true, popup: true });
         const finalText = extractBestText(res) || lastText;
         interimText.textContent = "";
         if (finalText) {
