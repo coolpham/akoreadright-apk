@@ -23,14 +23,28 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
-      - name: Install dependencies and sync Android platform
+      - name: Prepare Android project and native VoiceBridge
         run: |
           npm install
-          if [ ! -d "android" ]; then
+          if [ ! -f "android/gradlew" ]; then
+            mkdir -p /tmp/native-backup
+            if [ -f "android/app/src/main/java/com/akoreadright/app/VoiceBridgePlugin.java" ]; then
+              cp android/app/src/main/java/com/akoreadright/app/VoiceBridgePlugin.java /tmp/native-backup/
+            fi
+            if [ -f "android/app/src/main/java/com/akoreadright/app/MainActivity.java" ]; then
+              cp android/app/src/main/java/com/akoreadright/app/MainActivity.java /tmp/native-backup/
+            fi
+            rm -rf android
             npx cap add android
-          else
-            npx cap sync android
+            mkdir -p android/app/src/main/java/com/akoreadright/app
+            if [ -f "/tmp/native-backup/VoiceBridgePlugin.java" ]; then
+              cp /tmp/native-backup/VoiceBridgePlugin.java android/app/src/main/java/com/akoreadright/app/
+            fi
+            if [ -f "/tmp/native-backup/MainActivity.java" ]; then
+              cp /tmp/native-backup/MainActivity.java android/app/src/main/java/com/akoreadright/app/
+            fi
           fi
+          npx cap sync android
 
       - name: Grant execute permission for gradlew
         run: chmod +x android/gradlew
