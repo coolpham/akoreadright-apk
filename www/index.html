@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dự án đọc đúng</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #0b0f17;
+      color: #f3f6fb;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #131b2b;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid #22304a;
+    }
+    .status-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .badge {
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 13px;
+      background: #143326;
+      color: #4ade80;
+      border: 1px solid #1f5c43;
+    }
+    .badge.word-mode {
+      background: #2b2310;
+      color: #facc15;
+      border-color: #6b5314;
+    }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      border: 1px solid #2b3b58;
+      background: #1a2438;
+      color: #f3f6fb;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button.primary { background: #e11d48; border-color: #e11d48; font-weight: 600; }
+    .buffer-box {
+      background: #192234;
+      border: 1px dashed #eab308;
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .buffer-box.active { display: flex; }
+    .buffer-label { font-size: 13px; color: #facc15; font-weight: 600; }
+    .buffer-words { font-size: 18px; color: #fef08a; min-height: 24px; }
+    .main-box {
+      flex: 1;
+      background: #111827;
+      border: 1px solid #22304a;
+      border-radius: 14px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    textarea {
+      width: 100%;
+      flex: 1;
+      min-height: 240px;
+      background: transparent;
+      color: #f9fafb;
+      border: none;
+      outline: none;
+      font-size: 24px;
+      line-height: 1.5;
+      resize: none;
+    }
+    .interim {
+      font-size: 16px;
+      color: #93c5fd;
+      min-height: 22px;
+      border-top: 1px solid #1e293b;
+      padding-top: 8px;
+    }
+    .toast {
+      font-size: 13px;
+      color: #38bdf8;
+      min-height: 18px;
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="status-wrap">
+      <strong>Dự án đọc đúng</strong>
+      <span id="statusBadge" class="badge">Đang nghe...</span>
+      <span id="modeBadge" class="badge" style="display:none;"></span>
+    </div>
+    <div class="controls">
+      <button id="toggleBtn" class="primary">Dừng đọc</button>
+      <button id="copyBtn">Sao chép</button>
+      <button id="delWordBtn">Xóa 1 từ</button>
+      <button id="clearBtn">Xóa tất cả</button>
+    </div>
+  </div>
+
+  <div id="bufferBox" class="buffer-box">
+    <div class="buffer-label">Chế độ đọc từng chữ (nói "xong" để ghép thành 1 cụm)</div>
+    <div id="bufferWords" class="buffer-words">(Chưa có từ nào)</div>
+  </div>
+
+  <div class="main-box">
+    <textarea id="outputText" placeholder="Đọc để ghi chữ tự động..."></textarea>
+    <div id="interimText" class="interim"></div>
+    <div id="toastMsg" class="toast"></div>
+  </div>
+
+  <script>
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const outputText = document.getElementById("outputText");
+    const interimText = document.getElementById("interimText");
+    const statusBadge = document.getElementById("statusBadge");
+    const modeBadge = document.getElementById("modeBadge");
+    const bufferBox = document.getElementById("bufferBox");
+    const bufferWordsEl = document.getElementById("bufferWords");
+    const toastMsg = document.getElementById("toastMsg");
+    const toggleBtn = document.getElementById("toggleBtn");
+
+    let recognition = null;
+    let shouldListen = true;
+    let isWordByWordMode = false;
+    let wordBuffer = [];
+    let restartTimer = null;
+
+    function showToast(msg) {
+      toastMsg.textContent = msg;
+      setTimeout(() => {
+        if (toastMsg.textContent === msg) toastMsg.textContent = "";
+      }, 2500);
+    }
+
+    function appendToMain(textToAdd) {
+      const clean = textToAdd.trim();
+      if (!clean) return;
+      const current = outputText.value;
+      outputText.value = current ? `${current} ${clean}` : clean;
+      outputText.scrollTop = outputText.scrollHeight;
+    }
+
+    function deleteLastWord() {
+      if (isWordByWordMode && wordBuffer.length > 0) {
+        wordBuffer.pop();
+        renderBuffer();
+        showToast("Đã xóa 1 từ đang gom");
+        return;
+      }
+      const parts = outputText.value.trim().split(/\s+/).filter(Boolean);
+      parts.pop();
+      outputText.value = parts.join(" ");
+      showToast("Đã xóa 1 từ cuối");
+    }
+
+    function clearAllText() {
+      outputText.value = "";
+      wordBuffer = [];
+      isWordByWordMode = false;
+      updateModeUI();
+      showToast("Đã xóa tất cả");
+    }
+
+    async function copyAllText() {
+      const content = outputText.value;
+      if (!content.trim()) {
+        showToast("Không có chữ để sao chép");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(content);
+        showToast("Đã tự động sao chép toàn bộ chữ!");
+      } catch {
+        outputText.select();
+        document.execCommand("copy");
+        showToast("Đã sao chép toàn bộ chữ!");
+      }
+    }
+
+    function renderBuffer() {
+      bufferWordsEl.textContent = wordBuffer.length ? wordBuffer.join(" ") : "(Chưa có từ nào)";
+    }
+
+    function updateModeUI() {
+      if (isWordByWordMode) {
+        modeBadge.style.display = "inline-block";
+        modeBadge.className = "badge word-mode";
+        modeBadge.textContent = "Đang đọc từng chữ";
+        bufferBox.classList.add("active");
+        renderBuffer();
+      } else {
+        modeBadge.style.display = "none";
+        bufferBox.classList.remove("active");
+      }
+    }
+
+    function normalizeCmd(str) {
+      return str.toLowerCase().replace(/\s+/g, " ").trim();
+    }
+
+    function handleFinalTranscript(rawTranscript) {
+      const clean = rawTranscript.trim();
+      if (!clean) return;
+      const cmd = normalizeCmd(clean);
+
+      // 1. Lệnh xóa tất cả
+      if (cmd === "xóa tất cả" || cmd === "xoa tat ca") {
+        clearAllText();
+        return;
+      }
+
+      // 2. Lệnh xóa 1 từ cuối
+      if (cmd === "xóa" || cmd === "xoa") {
+        deleteLastWord();
+        return;
+      }
+
+      // 3. Lệnh tự sao chép tất cả chữ
+      if (cmd === "đọc lên đi" || cmd === "doc len di") {
+        copyAllText();
+        return;
+      }
+
+      // 4. Bật chế độ đọc từng chữ
+      if (cmd === "đọc từng chữ" || cmd === "doc tung chu") {
+        isWordByWordMode = true;
+        wordBuffer = [];
+        updateModeUI();
+        showToast("Bật chế độ đọc từng chữ. Nói 'xong' để ghép.");
+        return;
+      }
+
+      // 5. Trong chế độ đọc từng chữ: nói 'xong' để ghép các từ thành 1 cụm
+      if (isWordByWordMode) {
+        if (cmd === "xong" || cmd.endsWith(" xong")) {
+          const beforeXong = clean.replace(/\bxong\b/gi, "").trim();
+          if (beforeXong) {
+            wordBuffer.push(...beforeXong.split(/\s+/).filter(Boolean));
+          }
+          const merged = wordBuffer.join(" ").trim();
+          if (merged) {
+            appendToMain(merged);
+          }
+          wordBuffer = [];
+          isWordByWordMode = false;
+          updateModeUI();
+          showToast("Đã ghép và đưa vào văn bản chính");
+          return;
+        }
+        wordBuffer.push(...clean.split(/\s+/).filter(Boolean));
+        renderBuffer();
+        return;
+      }
+
+      // 6. Chế độ đọc bình thường: đọc đến đâu ghi đến đó
+      appendToMain(clean);
+    }
+
+    function initSpeech() {
+      if (!SpeechRecognition) {
+        interimText.textContent = "Trình duyệt/WebView này chưa hỗ trợ SpeechRecognition.";
+        return;
+      }
+      recognition = new SpeechRecognition();
+      recognition.lang = "vi-VN";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+
+      recognition.onstart = () => {
+        statusBadge.textContent = "Đang nghe...";
+        statusBadge.className = "badge";
+        toggleBtn.textContent = "Dừng đọc";
+      };
+
+      recognition.onresult = (event) => {
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const transcript = event.results[i][0].transcript;
+          if (event.results[i].isFinal) {
+            interimText.textContent = "";
+            handleFinalTranscript(transcript);
+          } else {
+            interim += transcript;
+          }
+        }
+        interimText.textContent = interim;
+      };
+
+      recognition.onerror = (e) => {
+        if (e.error !== "no-speech") {
+          showToast("Lỗi nhận diện: " + e.error);
+        }
+      };
+
+      recognition.onend = () => {
+        interimText.textContent = "";
+        if (shouldListen) {
+          clearTimeout(restartTimer);
+          restartTimer = setTimeout(() => {
+            try { recognition.start(); } catch {}
+          }, 200);
+        } else {
+          statusBadge.textContent = "Đã dừng";
+          toggleBtn.textContent = "Bắt đầu đọc";
+        }
+      };
+    }
+
+    toggleBtn.addEventListener("click", () => {
+      if (!recognition) initSpeech();
+      shouldListen = !shouldListen;
+      if (shouldListen) {
+        try { recognition.start(); } catch {}
+      } else {
+        clearTimeout(restartTimer);
+        try { recognition.stop(); } catch {}
+        statusBadge.textContent = "Đã dừng";
+        toggleBtn.textContent = "Bắt đầu đọc";
+      }
+    });
+
+    document.getElementById("copyBtn").addEventListener("click", copyAllText);
+    document.getElementById("delWordBtn").addEventListener("click", deleteLastWord);
+    document.getElementById("clearBtn").addEventListener("click", clearAllText);
+
+    initSpeech();
+    if (recognition && shouldListen) {
+      try { recognition.start(); } catch {}
+    }
+  </script>
+</body>
+</html>
