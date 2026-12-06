@@ -81,6 +81,18 @@
       }
       appendToMain(clean);
     }
+    
+function getVoiceBridge() {
+  return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.VoiceBridge ? window.Capacitor.Plugins.VoiceBridge : null;
+}
+let bridgeBound = false;
+async function bindVoiceBridge(vb) {
+  if (bridgeBound || !vb || !vb.addListener) return;
+  bridgeBound = true;
+  await vb.addListener("partialResult", (d) => { if (d && d.text) interimText.textContent = d.text; });
+  await vb.addListener("finalResult", (d) => { interimText.textContent = ""; if (d && d.text) handleFinalTranscript(d.text); });
+}
+
     function getCapSpeechPlugin() {
       return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.SpeechRecognition ? window.Capacitor.Plugins.SpeechRecognition : null;
     }
@@ -143,6 +155,11 @@
       setStoppedUI("Đã dừng đọc");
     }
     async function startListening() {
+  shouldListen = true;
+  const vb = getVoiceBridge();
+  if (vb) {
+    try { await bindVoiceBridge(vb); await vb.startContinuous(); setActiveUI("Đang nghe (Native không popup)..."); return; } catch (e) { showToast("Lỗi micro: " + (e.message || "")); }
+  }
       shouldListen = true;
       const capPlugin = getCapSpeechPlugin();
       if (capPlugin) {
@@ -161,6 +178,9 @@
       startWebSpeech();
     }
     async function stopListening() {
+  shouldListen = false;
+  const vb = getVoiceBridge();
+  if (vb && vb.stopContinuous) { try { await vb.stopContinuous(); } catch {} }
       shouldListen = false;
       clearTimeout(loopTimer);
       const capPlugin = getCapSpeechPlugin();
