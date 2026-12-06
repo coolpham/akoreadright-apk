@@ -97,13 +97,11 @@
       rec.onend = () => { isRecognizing = false; interimText.textContent = ""; if (shouldListen) { clearTimeout(restartTimer); restartTimer = setTimeout(() => { if (shouldListen && !isRecognizing) try { rec.start(); } catch {} }, 250); } else setStoppedUI(); };
       return rec;
     }
-    async function startListening() {
+    function startListening() {
       if (!SpeechRecognition) { setStoppedUI("WebView không hỗ trợ SpeechRecognition."); return; }
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        try { const st = await navigator.mediaDevices.getUserMedia({ audio: true }); st.getTracks().forEach((t) => t.stop()); }
-        catch (err) { shouldListen = false; setStoppedUI("Không mở được micro: " + (err && err.message ? err.message : "chưa cấp quyền")); return; }
-      }
-      if (!recognition) recognition = createRecognition(); shouldListen = true; if (isRecognizing) return;
+      if (!recognition) recognition = createRecognition();
+      shouldListen = true;
+      if (isRecognizing) return;
       try { recognition.start(); } catch (err) { setStoppedUI("Không thể bắt đầu nghe: " + (err && err.message ? err.message : "lỗi khởi tạo")); }
     }
     function stopListening() { shouldListen = false; clearTimeout(restartTimer); if (recognition && isRecognizing) try { recognition.stop(); } catch {} setStoppedUI("Đã dừng đọc"); }
